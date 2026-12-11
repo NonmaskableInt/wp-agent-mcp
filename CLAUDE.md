@@ -54,6 +54,10 @@ src/
                   the bridge_status tool and `node dist/index.js --check` (check.ts)
   confine.ts      confine_path: keeps local paths inside a configured root (build_dir, upload files)
   upload-file.ts  upload allowlist, size cap, resolve_upload_file
+  safe-url-fetch.ts  safe_url_fetch for the `url` upload source: http/https only, public addresses only
+                  (checked in the connect-time lookup of node:http/https, so DNS rebinding cannot pass),
+                  at most 3 redirects each checked again, size cap, allowlisted types. Not safe-fetch.ts,
+                  which keeps WordPress credentials on their origin.
   tools/
     posts.ts      post_list, post_get, post_upsert, post_delete, post_duplicate
     media.ts      media_list, media_get, media_upload, media_upload_many, media_update, media_replace,
@@ -113,7 +117,12 @@ All configuration is via environment variables. Copy `.env.example` to `.env`:
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn`, or `error` |
 | `WP_MCP_BUILD_ROOT` | No | Directory `app_deploy`'s `build_dir` must live inside (default: the server's working directory). Refused as a root: `/`, your home directory, and any directory that contains it (e.g. `/Users`). `build_dir` may not be, or sit inside, a hidden directory (`.aws`, `.git`, …). Keeps an agent from publishing arbitrary local files to the site. |
 | `WP_MCP_UPLOAD_ROOT` | No | Directory `media_upload`'s `file` source must live inside (default: the server's working directory). Same refusals as `WP_MCP_BUILD_ROOT`: `/`, your home directory and any directory that contains it; hidden files and directories are never uploaded. Only png, jpg/jpeg, gif, webp, avif and pdf are allowed (SVG is refused on purpose). |
-| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest file `media_upload` will send, in bytes (default: `26214400`, 25 MiB). |
+| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest file `media_upload` will send, in bytes (default: `26214400`, 25 MiB). Applies to file and URL sources. |
+
+A `url` upload source (media_upload, media_upload_many, media_replace) is fetched by the server, so it is guarded:
+`http`/`https` only, and the host may not resolve to a loopback, private, link-local, unique-local, unspecified,
+CGNAT, multicast or reserved address (IPv4-mapped forms included). The check runs on the address actually
+connected to. At most 3 redirects, each checked again. The response type must be on the upload allowlist.
 
 ## Contributing
 

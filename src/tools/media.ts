@@ -3,9 +3,13 @@ import { z } from 'zod';
 import { BridgeClient } from '../client.js';
 import { tool_success, handle_tool_error } from '../types.js';
 import { ALLOWED_UPLOAD_TYPES, mime_for_filename, read_file_capped, resolve_upload_file, upload_max_bytes } from '../upload-file.js';
+import { MAX_URL_REDIRECTS, safe_url_fetch } from '../safe-url-fetch.js';
 
 const SourceSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('url'), url: z.string().url() }),
+  z.object({
+    type: z.literal('url'),
+    url: z.string().url().describe('Public http or https URL; private, local and reserved addresses are refused'),
+  }),
   z.object({
     type: z.literal('base64'),
     data: z.string(),
@@ -44,11 +48,7 @@ async function resolve_source(
   meta?: Record<string, string>,
 ): Promise<unknown> {
   if (source.type === 'url') {
-    const res = await fetch(source.url);
-    if (!res.ok) throw new Error(`Failed to fetch ${source.url}: ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    const mime = res.headers.get('content-type') ?? 'application/octet-stream';
-    const filename = source.url.split('/').pop()?.split('?')[0] ?? 'upload';
+    const { buf, mime, filename } = await safe_url_fetch(source.url);
     return client.upload_media(path, buf, mime, filename, meta);
   } else if (source.type === 'file') {
     const { buf, mime, filename } = await read_file_source(source);
@@ -151,7 +151,10 @@ export function register(server: McpServer, client: BridgeClient): void {
     'Upload a new file from a URL, base64 data, or a local file. ' +
       `A local file ({type:"file", path}) must be inside WP_MCP_UPLOAD_ROOT (default: the server's working directory), ` +
       `not hidden, and one of: ${Object.keys(ALLOWED_UPLOAD_TYPES).join(', ')} (SVG is refused). ` +
-      'The size cap is WP_MCP_UPLOAD_MAX_BYTES (default 25 MiB, 26214400 bytes). ' +
+      'A URL ({type:"url", url}) must be http or https on a public address: loopback, private, link-local, CGNAT and other ' +
+      `internal addresses are refused, also after a redirect; at most ${MAX_URL_REDIRECTS} redirects are followed; ` +
+      'the response type (or, if it is missing or octet-stream, the URL extension) must be one of the allowed types. ' +
+      'The size cap is WP_MCP_UPLOAD_MAX_BYTES (default 25 MiB, 26214400 bytes) for every source. ' +
       'Optional title sets the attachment title after the upload.',
     UploadItemSchema.shape,
     async (input) => {
@@ -209,7 +212,8 @@ export function register(server: McpServer, client: BridgeClient): void {
 
   server.tool(
     'media_replace',
-    'Replace the physical file for an existing attachment. The attachment ID and all post references are preserved. New thumbnail sizes are regenerated automatically.',
+    'Replace the physical file for an existing attachment. The attachment ID and all post references are preserved. New thumbnail sizes are regenerated automatically. ' +
+      'The source takes the same rules as media_upload (URL: http/https, public addresses only, at most 3 redirects; allowed types; size cap).',
     {
       id: z.number().int().positive(),
       source: SourceSchema,

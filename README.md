@@ -65,7 +65,7 @@ LOG_LEVEL=info
 | `LOG_LEVEL` | No | `debug`, `info`, `warn`, or `error` (default: `info`) |
 | `WP_MCP_BUILD_ROOT` | No | Directory `app_deploy`'s `build_dir` must live inside (default: the working directory) |
 | `WP_MCP_UPLOAD_ROOT` | No | Directory `media_upload`'s `file` source must live inside (default: the working directory). Only png, jpg/jpeg, gif, webp, avif and pdf; hidden files are refused |
-| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest upload in bytes (default: `26214400`, 25 MiB) |
+| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest upload in bytes, for file and URL sources (default: `26214400`, 25 MiB) |
 
 > **A `.env` file is only read when you run the server yourself from a terminal.** An MCP client (Claude
 > Desktop, Claude Code, …) does **not** load it: put the three `WP_*` settings in the `env` block of the
@@ -158,12 +158,22 @@ The server will accept MCP connections on `http://localhost:3456`.
 |------|-------------|
 | `media_list` | List attachments with mime type and search filtering |
 | `media_get` | Get attachment details including all registered image sizes |
-| `media_upload` | Upload a file from a URL, a local file (inside `WP_MCP_UPLOAD_ROOT`) or base64-encoded data; optional `title` |
+| `media_upload` | Upload a file from a URL, a local file (inside `WP_MCP_UPLOAD_ROOT`) or base64-encoded data; optional `title`. A URL must be `http` or `https` on a public address (see below) |
 | `media_upload_many` | Upload 1 to 20 files in one call (same sources as `media_upload`); a failed item does not stop the rest, and every item reports `ok`, `id`, `url` or `error` |
 | `media_update` | Update alt text, caption, description, or title |
-| `media_replace` | Replace the physical file while preserving the attachment ID |
+| `media_replace` | Replace the physical file while preserving the attachment ID (same source rules as `media_upload`) |
 | `media_regenerate_sizes` | Regenerate thumbnail sizes without replacing the file |
 | `media_delete` | Permanently delete an attachment and all generated sizes |
+
+**URL sources.** The server fetches a `url` source itself, so it refuses URLs that would reach inside your network:
+only `http` and `https`; no user name or password in the URL; the host may not be, or resolve to, a loopback,
+private (RFC 1918), link-local (`169.254.0.0/16`, `fe80::/10`), unique-local (`fc00::/7`), unspecified, CGNAT
+(`100.64.0.0/10`), multicast or reserved address, nor an IPv4-mapped IPv6 form of one. The check applies to the
+address the connection is made to, so a DNS answer that changes after the check cannot get past it. At most 3
+redirects are followed, and each new URL is checked again. The download stops at `WP_MCP_UPLOAD_MAX_BYTES`, and
+its type (from `Content-Type`, or from the URL extension when the type is missing or `application/octet-stream`)
+must be png, jpg/jpeg, gif, webp, avif or pdf. To upload a file from your own network, download it and use the
+`file` source.
 
 ### Plugins
 
