@@ -19,6 +19,8 @@ import { ALLOWED_UPLOAD_TYPES, read_stream_capped, upload_max_bytes } from './up
 
 export const MAX_URL_REDIRECTS = 3;
 const TIMEOUT_MS = 30_000;
+/** One wall-clock limit over a whole safe_url_fetch call: every redirect hop, the headers and the body. */
+export const FETCH_DEADLINE_MS = 60_000;
 
 /** Resolves a host name to every address it has. */
 export type Resolver = (host: string) => Promise<LookupAddress[]>;
@@ -98,6 +100,8 @@ export interface SafeFetchOptions {
   allow_addresses?: readonly string[];
   /** Byte cap. Default: WP_MCP_UPLOAD_MAX_BYTES (25 MiB). */
   max_bytes?: number;
+  /** TEST ONLY: whole-call deadline in ms. Default: 60 000. The tools never set this. */
+  deadline_ms?: number;
 }
 
 export interface FetchedUpload {
@@ -148,8 +152,12 @@ function guarded_lookup(resolve: Resolver, allow: ReadonlySet<string>): LookupFu
   };
 }
 
+interface Destroyable {
+  destroy(error?: Error): unknown;
+}
+
 /** One request, no redirect following. Resolves with the response head; the body is left unread. */
-function get_once(url: URL, lookup: LookupFunction): Promise<IncomingMessage> {
+function get_once(url: URL, lookup: LookupFunction, track: (r: Destroyable) => void): Promise<IncomingMessage> {
   const send = url.protocol === 'https:' ? https_request : http_request;
   return new Promise((resolve, reject) => {
     const req = send(url, {
@@ -159,7 +167,11 @@ function get_once(url: URL, lookup: LookupFunction): Promise<IncomingMessage> {
       headers: { accept: Object.values(ALLOWED_UPLOAD_TYPES).join(', '), 'user-agent': 'wp-agent-mcp' },
       timeout: TIMEOUT_MS,
     });
-    req.on('response', resolve);
+    track(req);
+    req.on('response', (res) => {
+      track(res);
+      resolve(res);
+    });
     req.on('timeout', () => req.destroy(new Error(`${url.host} did not answer within ${TIMEOUT_MS / 1000} seconds.`)));
     req.on('error', reject);
     req.end();
@@ -194,6 +206,36 @@ function filename_for(url: URL, mime: string): string {
  * is missing or application/octet-stream).
  */
 export async function safe_url_fetch(raw_url: string, options: SafeFetchOptions = {}): Promise<FetchedUpload> {
+  const deadline_ms = options.deadline_ms ?? FETCH_DEADLINE_MS;
+  const deadline_error = new Error(
+    `The download took longer than ${deadline_ms / 1000} s and was stopped. Use a faster source or a smaller file.`,
+  );
+  let active: Destroyable | null = null;
+  let expired = false;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      active?.destroy();
+      reject(deadline_error);
+    }, deadline_ms);
+  });
+  try {
+    return await Promise.race([
+      fetch_within(raw_url, options, (r) => (active = r), () => expired),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetch_within(
+  raw_url: string,
+  options: SafeFetchOptions,
+  track: (r: Destroyable) => void,
+  is_expired: () => boolean,
+): Promise<FetchedUpload> {
   const max = options.max_bytes ?? upload_max_bytes();
   const allow = new Set(options.allow_addresses ?? []);
   const lookup = guarded_lookup(options.resolve ?? system_resolver, allow);
@@ -204,7 +246,12 @@ export async function safe_url_fetch(raw_url: string, options: SafeFetchOptions 
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (isIP(host) && !allow.has(host) && is_blocked_address(host)) throw refused_host(url.hostname);
 
-    const res = await get_once(url, lookup);
+    if (is_expired()) throw new Error('The download deadline passed.');
+    const res = await get_once(url, lookup, track);
+    if (is_expired()) {
+      res.destroy();
+      throw new Error('The download deadline passed.');
+    }
     const status = res.statusCode ?? 0;
     if (status >= 300 && status < 400 && status !== 304 && res.headers.location) {
       res.resume();

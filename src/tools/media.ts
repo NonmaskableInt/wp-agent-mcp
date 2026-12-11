@@ -18,13 +18,20 @@ const SourceSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('file'),
-    path: z.string().describe('Local file path, inside WP_MCP_UPLOAD_ROOT'),
+    path: z.string().describe('Local file path, inside WP_MCP_UPLOAD_ROOT; a relative path is resolved against that root'),
     filename: z.string().optional().describe('Name to upload as; must have an allowed extension of the same type as the file'),
   }),
 ]);
 
 /** Reads a local file for upload after every check: root, type, size, and the optional new name. */
 async function read_file_source(source: { path: string; filename?: string }): Promise<{ buf: Buffer; mime: string; filename: string }> {
+  if (process.env.MCP_TRANSPORT === 'http' && !process.env.WP_MCP_UPLOAD_ROOT?.trim()) {
+    throw new Error(
+      'The file source is refused on the HTTP transport until WP_MCP_UPLOAD_ROOT is set. The HTTP port has no authentication, ' +
+        'and without an explicit root any client of the port could upload files from the server working directory. ' +
+        'Set WP_MCP_UPLOAD_ROOT to the directory that holds the files, or use the url or base64 source.',
+    );
+  }
   const file = resolve_upload_file(source.path);
   let filename = file.filename;
   if (source.filename !== undefined) {
@@ -41,6 +48,21 @@ async function read_file_source(source: { path: string; filename?: string }): Pr
   return { buf, mime: file.mime_type, filename };
 }
 
+/** Checks a base64 source before it is sent: decoded size within the cap, allowed type, MIME matching the file name. */
+function check_base64_source(source: { data: string; mime_type: string; filename: string }): void {
+  const max = upload_max_bytes();
+  const text = source.data;
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  const decoded = Math.max(0, Math.floor((text.length * 3) / 4) - padding);
+  if (decoded > max) {
+    throw new Error(`The base64 data is about ${decoded} bytes; the upload limit is ${max} bytes. Use a smaller file, or raise WP_MCP_UPLOAD_MAX_BYTES.`);
+  }
+  const mime = mime_for_filename(source.filename);
+  if (source.mime_type.trim().toLowerCase() !== mime) {
+    throw new Error(`mime_type "${source.mime_type}" does not match filename "${source.filename}", which is type ${mime}. Use a name and a mime_type of the same allowed type.`);
+  }
+}
+
 async function resolve_source(
   source: z.infer<typeof SourceSchema>,
   client: BridgeClient,
@@ -54,6 +76,7 @@ async function resolve_source(
     const { buf, mime, filename } = await read_file_source(source);
     return client.upload_media(path, buf, mime, filename, meta);
   } else {
+    check_base64_source(source);
     const body: Record<string, unknown> = {
       filename: source.filename,
       data: source.data,
@@ -149,8 +172,10 @@ export function register(server: McpServer, client: BridgeClient): void {
   server.tool(
     'media_upload',
     'Upload a new file from a URL, base64 data, or a local file. ' +
-      `A local file ({type:"file", path}) must be inside WP_MCP_UPLOAD_ROOT (default: the server's working directory), ` +
-      `not hidden, and one of: ${Object.keys(ALLOWED_UPLOAD_TYPES).join(', ')} (SVG is refused). ` +
+      `A local file ({type:"file", path}) must be inside WP_MCP_UPLOAD_ROOT (default: the server's working directory). ` +
+      "A relative file path is resolved against WP_MCP_UPLOAD_ROOT, not the agent's working directory; absolute paths are safest. " +
+      `It must not be hidden, and one of: ${Object.keys(ALLOWED_UPLOAD_TYPES).join(', ')} (SVG is refused). ` +
+      'Base64 data ({type:"base64", data, mime_type, filename}) is checked the same way: allowed type, mime_type equal to the type of filename, decoded size within the cap. ' +
       'A URL ({type:"url", url}) must be http or https on a public address: loopback, private, link-local, CGNAT and other ' +
       `internal addresses are refused, also after a redirect; at most ${MAX_URL_REDIRECTS} redirects are followed; ` +
       'the response type (or, if it is missing or octet-stream, the URL extension) must be one of the allowed types. ' +
@@ -170,6 +195,8 @@ export function register(server: McpServer, client: BridgeClient): void {
     'media_upload_many',
     `Upload 1 to ${MAX_BATCH} files in one call, one after the other, in order. Each item takes the same fields as media_upload. ` +
       'A failed item does not stop the others. The result lists every item by index: { index, ok: true, id, url } or { index, ok: false, error }. ' +
+      'The call itself succeeds even when items fail: check `failed` and the `ok` of each result. ' +
+      'A relative file path is resolved against WP_MCP_UPLOAD_ROOT, not the agent\'s working directory; absolute paths are safest. ' +
       'If an error names an attachment id, the file was uploaded and only the title failed: do not upload it again, use media_update.',
     {
       items: z.array(UploadItemSchema).min(1).max(MAX_BATCH),
@@ -213,7 +240,8 @@ export function register(server: McpServer, client: BridgeClient): void {
   server.tool(
     'media_replace',
     'Replace the physical file for an existing attachment. The attachment ID and all post references are preserved. New thumbnail sizes are regenerated automatically. ' +
-      'The source takes the same rules as media_upload (URL: http/https, public addresses only, at most 3 redirects; allowed types; size cap).',
+      `The source takes the same rules as media_upload (URL: http/https, public addresses only, at most ${MAX_URL_REDIRECTS} redirects; allowed types; size cap). ` +
+      "A relative file path is resolved against WP_MCP_UPLOAD_ROOT, not the agent's working directory; absolute paths are safest.",
     {
       id: z.number().int().positive(),
       source: SourceSchema,

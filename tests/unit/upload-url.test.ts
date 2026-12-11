@@ -145,6 +145,10 @@ describe('safe_url_fetch against a local server', () => {
         const n = Number(path.slice(5));
         res.writeHead(302, { Location: n === 0 ? '/a.png' : `http://files.test:${port}/hop/${n - 1}` });
         res.end();
+      } else if (path === '/slow') {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        const t = setInterval(() => res.write('x'), 200);
+        res.on('close', () => clearInterval(t));
       } else if (path === '/missing.png') {
         res.writeHead(404);
         res.end();
@@ -219,6 +223,12 @@ describe('safe_url_fetch against a local server', () => {
 
   it('refuses a 4th redirect', async () => {
     await expect(safe_url_fetch(`${base}/hop/3`, { resolve, ...allow })).rejects.toThrow(/redirects more than 3 times/);
+  });
+
+  it('stops a download that is too slow, at the whole-call deadline', async () => {
+    const started = Date.now();
+    await expect(safe_url_fetch(`${base}/slow`, { resolve, ...allow, deadline_ms: 700 })).rejects.toThrow(/took longer than 0\.7 s/);
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   it('reports an HTTP error', async () => {

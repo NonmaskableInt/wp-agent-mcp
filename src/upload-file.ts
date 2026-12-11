@@ -18,7 +18,7 @@ export const DEFAULT_UPLOAD_MAX_BYTES = 26214400; // 25 MiB
 
 const allowed_list = (): string => Object.keys(ALLOWED_UPLOAD_TYPES).join(', ');
 
-/** The size cap in bytes: WP_MCP_UPLOAD_MAX_BYTES, or 25 MiB when unset. Applies to every upload source. */
+/** The size cap in bytes: WP_MCP_UPLOAD_MAX_BYTES, or 25 MiB when unset. Applies to every upload source: file, url and base64. */
 export function upload_max_bytes(setting: string | undefined = process.env.WP_MCP_UPLOAD_MAX_BYTES): number {
   if (setting === undefined || setting.trim() === '') return DEFAULT_UPLOAD_MAX_BYTES;
   const n = Number(setting.trim());
@@ -89,7 +89,7 @@ export async function read_file_capped(path: string, max: number = upload_max_by
       if (bytesRead === 0) break;
       total += bytesRead;
     }
-    if (total > max) throw new Error(`The file is larger than the upload limit of ${max} bytes.`);
+    if (total > max) throw new Error(`The file is larger than the upload limit of ${max} bytes. Use a smaller file, or raise WP_MCP_UPLOAD_MAX_BYTES.`);
     return buf.subarray(0, total);
   } finally {
     await handle.close();
@@ -110,7 +110,7 @@ export async function read_stream_capped(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > max) throw new Error(`The download is larger than the upload limit of ${max} bytes.`);
+      if (total > max) throw new Error(`The download is larger than the upload limit of ${max} bytes. Use a smaller file, or raise WP_MCP_UPLOAD_MAX_BYTES.`);
       chunks.push(value);
     }
   } catch (err) {

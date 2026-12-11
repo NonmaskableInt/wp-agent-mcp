@@ -227,6 +227,56 @@ describe('media_upload with a file source', () => {
     expect(JSON.parse(seen[1].body.toString())).toEqual({ title: 'Hero banner' });
   });
 
+  const b64 = (buf: Buffer) => buf.toString('base64');
+
+  it('refuses a base64 SVG with nothing sent', async () => {
+    const res = await call({ source: { type: 'base64', data: b64(Buffer.from('<svg onload="alert(1)"/>')), mime_type: 'image/svg+xml', filename: 'x.svg' } });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/not an allowed upload type/);
+    expect(seen).toEqual([]);
+  });
+
+  it('refuses a base64 source whose mime_type does not match its filename', async () => {
+    const res = await call({ source: { type: 'base64', data: b64(PNG), mime_type: 'image/svg+xml', filename: 'x.png' } });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/does not match filename/);
+    expect(seen).toEqual([]);
+  });
+
+  it('refuses oversize base64 data with nothing sent', async () => {
+    process.env.WP_MCP_UPLOAD_MAX_BYTES = '10';
+    try {
+      const res = await call({ source: { type: 'base64', data: b64(Buffer.alloc(100)), mime_type: 'image/png', filename: 'x.png' } });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(/upload limit is 10 bytes.*WP_MCP_UPLOAD_MAX_BYTES/);
+      expect(seen).toEqual([]);
+    } finally {
+      delete process.env.WP_MCP_UPLOAD_MAX_BYTES;
+    }
+  });
+
+  it('still uploads a small valid base64 PNG', async () => {
+    const res = await call({ source: { type: 'base64', data: b64(PNG), mime_type: 'image/png', filename: 'x.png' } });
+    expect(res.isError, res.text).toBe(false);
+    expect(seen.map((s) => s.method)).toEqual(['POST']);
+  });
+
+  it('refuses the file source on the HTTP transport when WP_MCP_UPLOAD_ROOT is not set', async () => {
+    await writeFile(join(root, 'banner.png'), PNG);
+    delete process.env.WP_MCP_UPLOAD_ROOT;
+    process.env.MCP_TRANSPORT = 'http';
+    try {
+      const res = await call({ source: { type: 'file', path: join(root, 'banner.png') } });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(/HTTP transport.*no authentication.*Set WP_MCP_UPLOAD_ROOT/);
+      expect(seen).toEqual([]);
+      process.env.WP_MCP_UPLOAD_ROOT = root;
+      expect((await call({ source: { type: 'file', path: 'banner.png' } })).isError).toBe(false);
+    } finally {
+      delete process.env.MCP_TRANSPORT;
+    }
+  });
+
   it('does not patch when no title is given', async () => {
     await writeFile(join(root, 'banner.png'), PNG);
     const res = await call({ source: { type: 'file', path: 'banner.png' } });

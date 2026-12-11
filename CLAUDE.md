@@ -116,13 +116,15 @@ All configuration is via environment variables. Copy `.env.example` to `.env`:
 | `MCP_HTTP_PORT` | No | HTTP port when `MCP_TRANSPORT=http` (default: `3456`) |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn`, or `error` |
 | `WP_MCP_BUILD_ROOT` | No | Directory `app_deploy`'s `build_dir` must live inside (default: the server's working directory). Refused as a root: `/`, your home directory, and any directory that contains it (e.g. `/Users`). `build_dir` may not be, or sit inside, a hidden directory (`.aws`, `.git`, …). Keeps an agent from publishing arbitrary local files to the site. |
-| `WP_MCP_UPLOAD_ROOT` | No | Directory `media_upload`'s `file` source must live inside (default: the server's working directory). Same refusals as `WP_MCP_BUILD_ROOT`: `/`, your home directory and any directory that contains it; hidden files and directories are never uploaded. Only png, jpg/jpeg, gif, webp, avif and pdf are allowed (SVG is refused on purpose). |
-| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest file `media_upload` will send, in bytes (default: `26214400`, 25 MiB). Applies to file and URL sources. |
+| `WP_MCP_UPLOAD_ROOT` | No | Directory the `file` source of `media_upload`, `media_upload_many` and `media_replace` must live inside (default: the server's working directory; a relative path is resolved against it). Required when `MCP_TRANSPORT=http` (the file source is refused otherwise: the port has no authentication). Same refusals as `WP_MCP_BUILD_ROOT`: `/`, your home directory and any directory that contains it; hidden files and directories are never uploaded. Only png, jpg/jpeg, gif, webp, avif and pdf are allowed (SVG is refused on purpose). |
+| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest file the upload tools will send, in bytes (default: `26214400`, 25 MiB). Applies to file, URL and base64 sources. |
 
 A `url` upload source (media_upload, media_upload_many, media_replace) is fetched by the server, so it is guarded:
 `http`/`https` only, and the host may not resolve to a loopback, private, link-local, unique-local, unspecified,
 CGNAT, multicast or reserved address (IPv4-mapped forms included). The check runs on the address actually
-connected to. At most 3 redirects, each checked again. The response type must be on the upload allowlist.
+connected to. At most 3 redirects, each checked again. The response type must be on the upload allowlist. The whole fetch has one 60 s deadline.
+All three sources (file, url, base64) are checked against the allowlist and the size cap; for base64 the
+`mime_type` must also equal the type of `filename`.
 
 ## Contributing
 
