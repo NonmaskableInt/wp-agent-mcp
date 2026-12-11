@@ -64,6 +64,8 @@ LOG_LEVEL=info
 | `MCP_HTTP_PORT` | No | HTTP listen port (default: `3456`) |
 | `LOG_LEVEL` | No | `debug`, `info`, `warn`, or `error` (default: `info`) |
 | `WP_MCP_BUILD_ROOT` | No | Directory `app_deploy`'s `build_dir` must live inside (default: the working directory) |
+| `WP_MCP_UPLOAD_ROOT` | No | Directory the `file` source (`media_upload`, `media_upload_many`, `media_replace`) must live inside (default: the working directory). A relative path is resolved against this root; absolute paths are safest. Only png, jpg/jpeg, gif, webp, avif and pdf; hidden files are refused. Required when `MCP_TRANSPORT=http` |
+| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest upload in bytes, for file, URL and base64 sources (default: `26214400`, 25 MiB) |
 
 > **A `.env` file is only read when you run the server yourself from a terminal.** An MCP client (Claude
 > Desktop, Claude Code, …) does **not** load it: put the three `WP_*` settings in the `env` block of the
@@ -91,7 +93,8 @@ Add to your `claude_desktop_config.json`:
       "env": {
         "WP_BASE_URL": "https://yoursite.com",
         "WP_USERNAME": "agent-user",
-        "WP_APP_PASSWORD": "xxxx xxxx xxxx xxxx xxxx xxxx"
+        "WP_APP_PASSWORD": "xxxx xxxx xxxx xxxx xxxx xxxx",
+        "WP_MCP_UPLOAD_ROOT": "/absolute/path/to/your/upload/files"
       }
     }
   }
@@ -99,6 +102,10 @@ Add to your `claude_desktop_config.json`:
 ```
 
 Restart Claude Desktop. The WordPress tools will appear in the tool picker.
+
+Set `WP_MCP_UPLOAD_ROOT` in the `env` block to the directory that holds the files you want to upload. If you
+leave it out, the default is the server's working directory, and the server refuses that default when the
+client starts it with working directory `/` (Claude Desktop does this).
 
 The config file location:
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
@@ -121,7 +128,8 @@ Or add to your project's `.mcp.json`:
       "env": {
         "WP_BASE_URL": "https://yoursite.com",
         "WP_USERNAME": "agent-user",
-        "WP_APP_PASSWORD": "xxxx xxxx xxxx xxxx xxxx xxxx"
+        "WP_APP_PASSWORD": "xxxx xxxx xxxx xxxx xxxx xxxx",
+        "WP_MCP_UPLOAD_ROOT": "/absolute/path/to/your/upload/files"
       }
     }
   }
@@ -137,6 +145,10 @@ MCP_TRANSPORT=http MCP_HTTP_PORT=3456 node dist/index.js
 ```
 
 The server will accept MCP connections on `http://localhost:3456`.
+
+> **Warning: the HTTP port has no authentication.** Every client that can reach the port can use every tool,
+> including uploading files from under the upload root. Bind to loopback or a trusted network only. On this
+> transport the `file` source is refused unless `WP_MCP_UPLOAD_ROOT` is set explicitly.
 
 ## Available Tools
 
@@ -156,11 +168,29 @@ The server will accept MCP connections on `http://localhost:3456`.
 |------|-------------|
 | `media_list` | List attachments with mime type and search filtering |
 | `media_get` | Get attachment details including all registered image sizes |
-| `media_upload` | Upload a file from a URL or base64-encoded data |
+| `media_upload` | Upload a file from a URL, a local file (inside `WP_MCP_UPLOAD_ROOT`; a relative path is resolved against that root) or base64-encoded data; optional `title`. A URL must be `http` or `https` on a public address (see below) |
+| `media_upload_many` | Upload 1 to 20 files in one call (same sources as `media_upload`); a failed item does not stop the rest, and every item reports `ok`, `id`, `url` or `error` |
 | `media_update` | Update alt text, caption, description, or title |
-| `media_replace` | Replace the physical file while preserving the attachment ID |
+| `media_replace` | Replace the physical file while preserving the attachment ID (same source rules as `media_upload`) |
 | `media_regenerate_sizes` | Regenerate thumbnail sizes without replacing the file |
 | `media_delete` | Permanently delete an attachment and all generated sizes |
+
+**File source.** `media_upload`, `media_upload_many` and `media_replace` all accept the `file` source, with the same
+rules. A relative path is resolved against `WP_MCP_UPLOAD_ROOT`, not against the agent's working directory.
+
+**Base64 sources** are checked like the other two: the decoded size must be within `WP_MCP_UPLOAD_MAX_BYTES`, the
+file name must have an allowed extension, and `mime_type` must equal the type of that extension. Note: base64 SVG
+and every other non-allowlisted type are now refused (earlier versions sent them to WordPress).
+
+**URL sources.** The server fetches a `url` source itself, so it refuses URLs that would reach inside your network:
+only `http` and `https`; no user name or password in the URL; the host may not be, or resolve to, a loopback,
+private (RFC 1918), link-local (`169.254.0.0/16`, `fe80::/10`), unique-local (`fc00::/7`), unspecified, CGNAT
+(`100.64.0.0/10`), multicast or reserved address, nor an IPv4-mapped IPv6 form of one. The check applies to the
+address the connection is made to, so a DNS answer that changes after the check cannot get past it. At most 3
+redirects are followed, and each new URL is checked again. The whole download (all redirects, headers and body) must finish within 60 seconds. The download stops at `WP_MCP_UPLOAD_MAX_BYTES`, and
+its type (from `Content-Type`, or from the URL extension when the type is missing or `application/octet-stream`)
+must be png, jpg/jpeg, gif, webp, avif or pdf. To upload a file from your own network, download it and use the
+`file` source.
 
 ### Plugins
 
