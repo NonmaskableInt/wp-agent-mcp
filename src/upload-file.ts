@@ -74,10 +74,18 @@ export function resolve_upload_file(
 export async function read_file_capped(path: string, max: number = upload_max_bytes()): Promise<Buffer> {
   const handle = await open(path, 'r');
   try {
-    const buf = Buffer.alloc(max + 1);
+    // Size the buffer from the file, not the cap: 20 batched uploads must not hold 20 x 25 MiB.
+    // One spare byte lets a file that grew past its stat size still be seen, up to max + 1.
+    const { size } = await handle.stat();
+    let buf = Buffer.alloc(Math.min(size, max) + 1);
     let total = 0;
     while (total <= max) {
-      const { bytesRead } = await handle.read(buf, total, max + 1 - total, null);
+      if (total === buf.length) {
+        const bigger = Buffer.alloc(Math.min(buf.length * 2, max + 1));
+        buf.copy(bigger, 0, 0, total);
+        buf = bigger;
+      }
+      const { bytesRead } = await handle.read(buf, total, buf.length - total, null);
       if (bytesRead === 0) break;
       total += bytesRead;
     }

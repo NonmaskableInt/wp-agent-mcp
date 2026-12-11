@@ -1,6 +1,6 @@
-import { realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 export interface ConfineOptions {
   /** The environment variable that sets the root; named in every error so the fix is clear. */
@@ -54,7 +54,16 @@ export function confine_path(path: string, root_setting: string | undefined, opt
   if (outside(wanted)) throw refuse(wanted);
 
   // Then resolve symlinks and check again: a link inside the root must not lead out of it.
-  const target = real_target(wanted, kind);
+  let target: string;
+  try {
+    target = realpathSync(wanted);
+  } catch {
+    if (kind === 'dir') throw new Error(`Directory does not exist: ${wanted}`);
+    // A missing file must not tell the caller whether the place it would be (outside the root, through a
+    // link) exists: if the nearest thing that does exist leads out of the root, give the outside error.
+    if (leads_outside(wanted, outside)) throw refuse(wanted);
+    throw new Error(`File does not exist: ${wanted}`);
+  }
   if (target === parse(target).root || target === home) {
     throw new Error(`${kind === 'dir' ? 'Publishing' : 'Uploading'} ${target} is not allowed. ${fix}`);
   }
@@ -80,10 +89,18 @@ function real_root(p: string, kind: 'file' | 'dir'): string {
   }
 }
 
-function real_target(p: string, kind: 'file' | 'dir'): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    throw new Error(kind === 'dir' ? `Directory does not exist: ${p}` : `File does not exist: ${p}`);
+/** True when the nearest existing part of `p`, or a dangling link on the way, points out of the root. */
+function leads_outside(p: string, outside: (p: string) => boolean): boolean {
+  for (let cur = p; ; cur = dirname(cur)) {
+    try {
+      return outside(realpathSync(cur));
+    } catch {
+      try {
+        if (lstatSync(cur).isSymbolicLink()) return outside(resolve(dirname(cur), readlinkSync(cur)));
+      } catch {
+        /* nothing at this level: look one level up */
+      }
+    }
+    if (dirname(cur) === cur) return false;
   }
 }

@@ -59,6 +59,29 @@ describe('resolve_upload_file', () => {
     expect(err?.message).not.toContain('secret.png');
   });
 
+  it('gives the same error for present and absent files behind a link that points out', async () => {
+    await mkdir(join(outside, 'dir'));
+    await writeFile(join(outside, 'dir', 'present.png'), PNG);
+    await symlink(join(outside, 'dir'), join(root, 'd'));
+    const msg = (p: string) => {
+      try {
+        resolve_upload_file(p, root);
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(msg('d/present.png')).toMatch(/outside the allowed upload root/);
+    expect(msg('d/absent.png')).toBe(msg('d/present.png')!.replace('present', 'absent'));
+    expect(msg('d/deeper/absent.png')).toMatch(/outside the allowed upload root/);
+  });
+
+  it('gives the outside error for a dangling link that points out, and "does not exist" for one that points in', async () => {
+    await symlink(join(outside, 'gone.png'), join(root, 'dangling.png'));
+    await symlink(join(root, 'gone.png'), join(root, 'inside.png'));
+    expect(() => resolve_upload_file('dangling.png', root)).toThrow(/outside the allowed upload root/);
+    expect(() => resolve_upload_file('inside.png', root)).toThrow(/does not exist/);
+  });
+
   it('refuses a hidden file and a file in a hidden directory', async () => {
     await writeFile(join(root, '.secret.png'), PNG);
     await mkdir(join(root, '.aws'));
@@ -114,6 +137,11 @@ describe('size cap and type helpers', () => {
     for (const [name, mime] of Object.entries(want)) expect(mime_for_filename(name)).toBe(mime);
     expect(() => mime_for_filename('a.svg')).toThrow();
     expect(() => mime_for_filename('a.html')).toThrow();
+  });
+
+  it('read_file_capped reads an empty file', async () => {
+    await writeFile(join(root, 'e.png'), Buffer.alloc(0));
+    expect((await read_file_capped(join(root, 'e.png'), 100)).length).toBe(0);
   });
 
   it('read_file_capped stops at the cap even if the file grew after stat', async () => {
@@ -205,6 +233,14 @@ describe('media_upload with a file source', () => {
     expect(res.isError, res.text).toBe(false);
     expect(seen.map((s) => s.method)).toEqual(['POST']);
     expect(((await parts(seen[0])).get('file') as File).name).toBe('banner.png');
+  });
+
+  it.each([['a leading dot', '.hidden.png'], ['a control character', 'a\x07.png'], ['a newline', 'a\n.png'], ['DEL', 'a\x7f.png'], ['a folder', 'x/a.png']])('refuses a filename with %s', async (_n, filename) => {
+    await writeFile(join(root, 'banner.png'), PNG);
+    const res = await call({ source: { type: 'file', path: 'banner.png', filename } });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/plain, visible file name/);
+    expect(seen).toEqual([]);
   });
 
   it('refuses a filename of a different type before anything is sent', async () => {

@@ -24,8 +24,8 @@ async function read_file_source(source: { path: string; filename?: string }): Pr
   const file = resolve_upload_file(source.path);
   let filename = file.filename;
   if (source.filename !== undefined) {
-    if (/[\\/\0]/.test(source.filename) || source.filename.trim() === '') {
-      throw new Error('filename must be a plain file name, without folders.');
+    if (/[\\/\x00-\x1f\x7f]/.test(source.filename) || source.filename.trim() === '' || source.filename.startsWith('.')) {
+      throw new Error('filename must be a plain, visible file name: no folders, no control characters, no leading dot.');
     }
     const mime = mime_for_filename(source.filename);
     if (mime !== file.mime_type) {
