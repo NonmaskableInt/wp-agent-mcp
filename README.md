@@ -159,6 +159,7 @@ The server will accept MCP connections on `http://localhost:3456`.
 | `media_list` | List attachments with mime type and search filtering |
 | `media_get` | Get attachment details including all registered image sizes |
 | `media_upload` | Upload a file from a URL, a local file (inside `WP_MCP_UPLOAD_ROOT`) or base64-encoded data; optional `title` |
+| `media_upload_many` | Upload 1 to 20 files in one call (same sources as `media_upload`); a failed item does not stop the rest, and every item reports `ok`, `id`, `url` or `error` |
 | `media_update` | Update alt text, caption, description, or title |
 | `media_replace` | Replace the physical file while preserving the attachment ID |
 | `media_regenerate_sizes` | Regenerate thumbnail sizes without replacing the file |

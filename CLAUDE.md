@@ -56,7 +56,7 @@ src/
   upload-file.ts  upload allowlist, size cap, resolve_upload_file
   tools/
     posts.ts      post_list, post_get, post_upsert, post_delete, post_duplicate
-    media.ts      media_list, media_get, media_upload, media_update, media_replace,
+    media.ts      media_list, media_get, media_upload, media_upload_many, media_update, media_replace,
                   media_regenerate_sizes, media_delete
     taxonomy.ts   term_list, term_create, term_update, term_delete
     options.ts    option_get, option_set, option_schema

@@ -64,6 +64,38 @@ async function resolve_source(
   }
 }
 
+const MAX_BATCH = 20;
+
+const UploadItemSchema = z.object({
+  source: SourceSchema,
+  alt: z.string().optional(),
+  caption: z.string().optional(),
+  description: z.string().optional(),
+  title: z.string().optional(),
+  post_parent: z.number().int().optional(),
+});
+
+/** The single-item upload path shared by media_upload and media_upload_many: resolve, upload, optional title. */
+async function upload_one(client: BridgeClient, input: z.infer<typeof UploadItemSchema>): Promise<unknown> {
+  const meta: Record<string, string> = {};
+  if (input.alt) meta.alt = input.alt;
+  if (input.caption) meta.caption = input.caption;
+  if (input.description) meta.description = input.description;
+  if (input.post_parent !== undefined) meta.post_parent = String(input.post_parent);
+  const data = await resolve_source(input.source, client, '/media/upload', meta);
+  if (!input.title) return data;
+  // The bridge returns the new attachment as { id, url, ... }.
+  const id = (data as { id?: number } | null)?.id;
+  if (typeof id !== 'number') throw new Error('The upload worked, but the bridge sent no attachment id, so the title was not set.');
+  try {
+    await client.patch(`/media/${id}`, { title: input.title });
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    throw new Error(`The file was uploaded as attachment ${id}, but setting the title failed: ${why} Set it with media_update.`);
+  }
+  return { ...(data as object), title: input.title };
+}
+
 export function register(server: McpServer, client: BridgeClient): void {
 
   server.tool(
@@ -121,38 +153,36 @@ export function register(server: McpServer, client: BridgeClient): void {
       `not hidden, and one of: ${Object.keys(ALLOWED_UPLOAD_TYPES).join(', ')} (SVG is refused). ` +
       'The size cap is WP_MCP_UPLOAD_MAX_BYTES (default 25 MiB, 26214400 bytes). ' +
       'Optional title sets the attachment title after the upload.',
-    {
-      source: SourceSchema,
-      alt: z.string().optional(),
-      caption: z.string().optional(),
-      description: z.string().optional(),
-      title: z.string().optional(),
-      post_parent: z.number().int().optional(),
-    },
+    UploadItemSchema.shape,
     async (input) => {
       try {
-        const meta: Record<string, string> = {};
-        if (input.alt) meta.alt = input.alt;
-        if (input.caption) meta.caption = input.caption;
-        if (input.description) meta.description = input.description;
-        if (input.post_parent !== undefined) meta.post_parent = String(input.post_parent);
-        const data = await resolve_source(input.source, client, '/media/upload', meta);
-        if (input.title) {
-          // The bridge returns the new attachment as { id, url, ... }.
-          const id = (data as { id?: number } | null)?.id;
-          if (typeof id !== 'number') throw new Error('The upload worked, but the bridge sent no attachment id, so the title was not set.');
-          try {
-            await client.patch(`/media/${id}`, { title: input.title });
-          } catch (err) {
-            const why = err instanceof Error ? err.message : String(err);
-            throw new Error(`The file was uploaded as attachment ${id}, but setting the title failed: ${why} Set it with media_update.`);
-          }
-          return tool_success({ ...(data as object), title: input.title });
-        }
-        return tool_success(data);
+        return tool_success(await upload_one(client, input));
       } catch (err) {
         return handle_tool_error(err);
       }
+    },
+  );
+
+  server.tool(
+    'media_upload_many',
+    `Upload 1 to ${MAX_BATCH} files in one call, one after the other, in order. Each item takes the same fields as media_upload. ` +
+      'A failed item does not stop the others. The result lists every item by index: { index, ok: true, id, url } or { index, ok: false, error }. ' +
+      'If an error names an attachment id, the file was uploaded and only the title failed: do not upload it again, use media_update.',
+    {
+      items: z.array(UploadItemSchema).min(1).max(MAX_BATCH),
+    },
+    async (input) => {
+      const results: Array<{ index: number; ok: true; id: unknown; url: unknown } | { index: number; ok: false; error: string }> = [];
+      for (const [index, item] of input.items.entries()) {
+        try {
+          const data = (await upload_one(client, item)) as { id?: unknown; url?: unknown } | null;
+          results.push({ index, ok: true, id: data?.id, url: data?.url });
+        } catch (err) {
+          results.push({ index, ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      const uploaded = results.filter((r) => r.ok).length;
+      return tool_success({ uploaded, failed: results.length - uploaded, results });
     },
   );
 
