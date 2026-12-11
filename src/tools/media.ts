@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { BridgeClient } from '../client.js';
 import { tool_success, handle_tool_error } from '../types.js';
+import { ALLOWED_UPLOAD_TYPES, mime_for_filename, read_file_capped, resolve_upload_file, upload_max_bytes } from '../upload-file.js';
 
 const SourceSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('url'), url: z.string().url() }),
@@ -11,7 +12,30 @@ const SourceSchema = z.discriminatedUnion('type', [
     mime_type: z.string(),
     filename: z.string(),
   }),
+  z.object({
+    type: z.literal('file'),
+    path: z.string().describe('Local file path, inside WP_MCP_UPLOAD_ROOT'),
+    filename: z.string().optional().describe('Name to upload as; must have an allowed extension of the same type as the file'),
+  }),
 ]);
+
+/** Reads a local file for upload after every check: root, type, size, and the optional new name. */
+async function read_file_source(source: { path: string; filename?: string }): Promise<{ buf: Buffer; mime: string; filename: string }> {
+  const file = resolve_upload_file(source.path);
+  let filename = file.filename;
+  if (source.filename !== undefined) {
+    if (/[\\/\0]/.test(source.filename) || source.filename.trim() === '') {
+      throw new Error('filename must be a plain file name, without folders.');
+    }
+    const mime = mime_for_filename(source.filename);
+    if (mime !== file.mime_type) {
+      throw new Error(`filename "${source.filename}" is type ${mime}, but the file is ${file.mime_type}. Use a name with a matching extension.`);
+    }
+    filename = source.filename;
+  }
+  const buf = await read_file_capped(file.path, upload_max_bytes());
+  return { buf, mime: file.mime_type, filename };
+}
 
 async function resolve_source(
   source: z.infer<typeof SourceSchema>,
@@ -25,6 +49,9 @@ async function resolve_source(
     const buf = Buffer.from(await res.arrayBuffer());
     const mime = res.headers.get('content-type') ?? 'application/octet-stream';
     const filename = source.url.split('/').pop()?.split('?')[0] ?? 'upload';
+    return client.upload_media(path, buf, mime, filename, meta);
+  } else if (source.type === 'file') {
+    const { buf, mime, filename } = await read_file_source(source);
     return client.upload_media(path, buf, mime, filename, meta);
   } else {
     const body: Record<string, unknown> = {
@@ -89,12 +116,17 @@ export function register(server: McpServer, client: BridgeClient): void {
 
   server.tool(
     'media_upload',
-    'Upload a new file from a URL or base64 data.',
+    'Upload a new file from a URL, base64 data, or a local file. ' +
+      `A local file ({type:"file", path}) must be inside WP_MCP_UPLOAD_ROOT (default: the server's working directory), ` +
+      `not hidden, and one of: ${Object.keys(ALLOWED_UPLOAD_TYPES).join(', ')} (SVG is refused). ` +
+      'The size cap is WP_MCP_UPLOAD_MAX_BYTES (default 25 MiB, 26214400 bytes). ' +
+      'Optional title sets the attachment title after the upload.',
     {
       source: SourceSchema,
       alt: z.string().optional(),
       caption: z.string().optional(),
       description: z.string().optional(),
+      title: z.string().optional(),
       post_parent: z.number().int().optional(),
     },
     async (input) => {
@@ -105,6 +137,18 @@ export function register(server: McpServer, client: BridgeClient): void {
         if (input.description) meta.description = input.description;
         if (input.post_parent !== undefined) meta.post_parent = String(input.post_parent);
         const data = await resolve_source(input.source, client, '/media/upload', meta);
+        if (input.title) {
+          // The bridge returns the new attachment as { id, url, ... }.
+          const id = (data as { id?: number } | null)?.id;
+          if (typeof id !== 'number') throw new Error('The upload worked, but the bridge sent no attachment id, so the title was not set.');
+          try {
+            await client.patch(`/media/${id}`, { title: input.title });
+          } catch (err) {
+            const why = err instanceof Error ? err.message : String(err);
+            throw new Error(`The file was uploaded as attachment ${id}, but setting the title failed: ${why} Set it with media_update.`);
+          }
+          return tool_success({ ...(data as object), title: input.title });
+        }
         return tool_success(data);
       } catch (err) {
         return handle_tool_error(err);

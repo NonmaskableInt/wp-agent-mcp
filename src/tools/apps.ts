@@ -1,24 +1,15 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { zipSync } from 'fflate';
 import { z } from 'zod';
 import { BridgeClient } from '../client.js';
+import { confine_path } from '../confine.js';
 import { tool_success, tool_error, handle_tool_error } from '../types.js';
 
 const MAX_ZIP_BYTES = 20 * 1024 * 1024;
 const MAX_FILES = 5000;
 const MAX_RAW_BYTES = 50 * 1024 * 1024;
-
-const real = (p: string): string => {
-  try {
-    return realpathSync(p);
-  } catch {
-    throw new Error(`Directory does not exist: ${p}`);
-  }
-};
 
 /**
  * Confines build_dir to an allowed root so an agent (or an injected prompt) cannot publish
@@ -27,44 +18,11 @@ const real = (p: string): string => {
  * Returns the resolved directory.
  */
 export function resolve_build_dir(dir: string, root_setting: string | undefined = process.env.WP_MCP_BUILD_ROOT): string {
-  const root = real(resolve(root_setting ?? process.cwd()));
-  const home = real(homedir());
-  const fix = 'Set WP_MCP_BUILD_ROOT to the project directory that holds your build output.';
-
-  // Too broad if it IS the filesystem root, or if home is the root or anywhere inside it
-  // (a root of /Users would otherwise allow /Users/<me>/Documents).
-  const home_rel = relative(root, home);
-  const contains_home = !(home_rel === '..' || home_rel.startsWith(`..${sep}`) || isAbsolute(home_rel));
-  if (root === parse(root).root || contains_home) {
-    throw new Error(`The allowed build root is ${root}, which is too broad to publish from. ${fix}`);
-  }
-
-  const outside = (path: string) => {
-    const rel = relative(root, path);
-    return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-  };
-  const refuse = (path: string) => new Error(`${path} is outside the allowed build root ${root}. ${fix}`);
-
-  // Lexical check first: refuse without probing the filesystem, so a path outside the jail
-  // cannot be used to learn what exists there.
-  const wanted = isAbsolute(dir) ? resolve(dir) : resolve(root, dir);
-  if (outside(wanted)) throw refuse(wanted);
-
-  // Then resolve symlinks and check again: a link inside the root must not lead out of it.
-  const target = real(wanted);
-  if (target === parse(target).root || target === home) {
-    throw new Error(`Publishing ${target} is not allowed. ${fix}`);
-  }
-  if (outside(target)) throw refuse(target);
-
-  // zip_directory skips hidden children, but not a hidden build_dir itself: <root>/.aws would be
-  // zipped with all its non-hidden files. Refuse any hidden segment below the root (judged on the
-  // symlink-resolved path, so a visible link into a hidden directory is caught too).
-  const hidden = relative(root, target).split(sep).find((seg) => seg.startsWith('.') && seg !== '');
-  if (hidden) {
-    throw new Error(`${target} is inside a hidden directory (${hidden}), which is never published. ${fix}`);
-  }
-  return target;
+  return confine_path(dir, root_setting, {
+    env_name: 'WP_MCP_BUILD_ROOT',
+    kind: 'dir',
+    holds: 'the project directory that holds your build output',
+  });
 }
 
 export interface ZipResult {

@@ -64,6 +64,8 @@ LOG_LEVEL=info
 | `MCP_HTTP_PORT` | No | HTTP listen port (default: `3456`) |
 | `LOG_LEVEL` | No | `debug`, `info`, `warn`, or `error` (default: `info`) |
 | `WP_MCP_BUILD_ROOT` | No | Directory `app_deploy`'s `build_dir` must live inside (default: the working directory) |
+| `WP_MCP_UPLOAD_ROOT` | No | Directory `media_upload`'s `file` source must live inside (default: the working directory). Only png, jpg/jpeg, gif, webp, avif and pdf; hidden files are refused |
+| `WP_MCP_UPLOAD_MAX_BYTES` | No | Largest upload in bytes (default: `26214400`, 25 MiB) |
 
 > **A `.env` file is only read when you run the server yourself from a terminal.** An MCP client (Claude
 > Desktop, Claude Code, …) does **not** load it: put the three `WP_*` settings in the `env` block of the
@@ -156,7 +158,7 @@ The server will accept MCP connections on `http://localhost:3456`.
 |------|-------------|
 | `media_list` | List attachments with mime type and search filtering |
 | `media_get` | Get attachment details including all registered image sizes |
-| `media_upload` | Upload a file from a URL or base64-encoded data |
+| `media_upload` | Upload a file from a URL, a local file (inside `WP_MCP_UPLOAD_ROOT`) or base64-encoded data; optional `title` |
 | `media_update` | Update alt text, caption, description, or title |
 | `media_replace` | Replace the physical file while preserving the attachment ID |
 | `media_regenerate_sizes` | Regenerate thumbnail sizes without replacing the file |
