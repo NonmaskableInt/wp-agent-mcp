@@ -91,7 +91,9 @@ describe.skipIf(!bridgeConfigured)('contract: templates (block theme)', () => {
       // lookup, so the reported type is the one that matched ('archive'), not the one first tried.
       ['a category archive', () => '/?cat=1', 'archive', 'archive'],
       ['an author archive', () => '/?author=1', 'archive', 'archive'],
-      ['a date archive', () => '/?m=202611', 'archive', 'archive'],
+      // The throwaway site's posts are created during the run, so only the current month's
+      // archive has posts; a fixed month 404s once the calendar moves on. WordPress defaults to UTC.
+      ['a date archive', () => `/?m=${new Date().toISOString().slice(0, 7).replace('-', '')}`, 'archive', 'archive'],
     ])('%s', async (_l, url, type, template) => {
       const r = await s.call('template_resolve', { url: url() });
       expect(r.isError, r.text).toBe(false);
